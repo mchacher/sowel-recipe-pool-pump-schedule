@@ -233,6 +233,18 @@ is simply why `0` is the right value for a soft-setpoint load.
 Disabling or deleting a running instance overrides control and sends an
 immediate `OFF` (dérogation).
 
+A restart (parameter or package update) or an engine shutdown sends no order
+when the instance stops, and the next instance adopts the pump. It does not
+leave the pump alone in every mode: the start-up reconcile still sends OFF when
+the pump runs outside the planned runs, and in solar-surplus mode the claim is
+pending again until the arbiter grants it, so a pump running on surplus is
+switched OFF until then. The old stop-time OFF made the new instance read it as
+someone cutting the pump, latch a dérogation and lose the day's filtration. On
+a core that does not say why the instance stopped, an OFF report in the first
+minute after start, before this instance has sent any order, is corrected like
+a start-up divergence, but only when the previous instance left the pump ON
+under no running status (its own cut); otherwise it is a person's.
+
 ## Build & test
 
 ```bash
