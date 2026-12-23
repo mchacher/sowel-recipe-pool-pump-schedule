@@ -589,6 +589,97 @@ describe("reconciliation", () => {
     handle.stop();
   });
 
+  describe("stop reasons", () => {
+    beforeEach(() => vi.setSystemTime(new Date("2026-04-19T12:00:00")));
+
+    for (const reason of ["restart", "shutdown"] as const) {
+      it(`stop("${reason}") leaves a running pump alone and the next instance adopts it`, async () => {
+        const recipe = createRecipe();
+        const { ctx, orderCalls, state, logLines } = buildCtx({
+          initialPumpState: "OFF",
+        });
+        const h1 = recipe.createInstance(params, ctx as never);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(state.get("status")).toBe("running");
+        orderCalls.length = 0;
+
+        h1.stop(reason);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(orderCalls).toEqual([]);
+
+        const h2 = recipe.createInstance(params, ctx as never);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(orderCalls).toEqual([]);
+        expect(state.get("override")).not.toBe(true);
+        expect(state.get("status")).toBe("running");
+        expect(logLines.some((l) => l.includes("sans ordre"))).toBe(false);
+        h2.stop();
+      });
+    }
+
+    for (const reason of ["disable", "delete", undefined] as const) {
+      it(`stop(${reason}) still cuts a running pump (spec 082)`, async () => {
+        const recipe = createRecipe();
+        const { ctx, orderCalls } = buildCtx({ initialPumpState: "OFF" });
+        const h = recipe.createInstance(params, ctx as never);
+        await vi.advanceTimersByTimeAsync(0);
+        orderCalls.length = 0;
+        h.stop(reason);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(orderCalls.map((c) => c.value)).toEqual(["OFF"]);
+      });
+    }
+
+    it("older core: the previous instance's late OFF is startup, not a person", async () => {
+      const recipe = createRecipe();
+      const { ctx, orderCalls, state, setPumpState, emit } = buildCtx({
+        initialPumpState: "ON",
+      });
+      const h = recipe.createInstance(params, ctx as never);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(orderCalls).toEqual([]);
+
+      await vi.advanceTimersByTimeAsync(3_000);
+      setPumpState("OFF"); // the old instance's OFF reaches the device
+      emit("equipment.data.changed", { equipmentId: "P1", alias: "state" });
+      expect(state.get("override")).not.toBe(true);
+      expect(orderCalls.map((c) => c.value)).toEqual(["ON"]);
+      h.stop();
+    });
+
+    it("after a restart/shutdown stop, a cut within the first minute is a person (S1)", async () => {
+      const recipe = createRecipe();
+      const { ctx, orderCalls, state, setPumpState, emit } = buildCtx({
+        initialPumpState: "OFF",
+      });
+      const h1 = recipe.createInstance(params, ctx as never);
+      await vi.advanceTimersByTimeAsync(0);
+      h1.stop("restart");
+      const h2 = recipe.createInstance(params, ctx as never);
+      await vi.advanceTimersByTimeAsync(3_000);
+      orderCalls.length = 0;
+      setPumpState("OFF");
+      emit("equipment.data.changed", { equipmentId: "P1", alias: "state" });
+      expect(orderCalls).toEqual([]);
+      expect(state.get("override")).toBe(true);
+      h2.stop();
+    });
+
+    it("a cut after the settling minute is still a person", async () => {
+      const recipe = createRecipe();
+      const { ctx, orderCalls, state, setPumpState, emit } = buildCtx({
+        initialPumpState: "ON",
+      });
+      const h = recipe.createInstance(params, ctx as never);
+      await vi.advanceTimersByTimeAsync(61_000);
+      setPumpState("OFF");
+      emit("equipment.data.changed", { equipmentId: "P1", alias: "state" });
+      expect(orderCalls).toEqual([]);
+      expect(state.get("override")).toBe(true);
+      h.stop();
+    });
+  });
+
   it("ignores state reports for other equipments or aliases", async () => {
     const recipe = createRecipe();
     const { ctx, orderCalls, setPumpState, emit } = buildCtx();

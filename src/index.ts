@@ -91,8 +91,11 @@ interface RecipeLangPack {
   groups?: Record<string, string>;
 }
 
+/** Why the core stops an instance (optional: older cores pass nothing). */
+type StopReason = "restart" | "disable" | "delete" | "shutdown";
+
 interface RecipeInstanceHandle {
-  stop(): void;
+  stop(reason?: StopReason): void;
 }
 
 interface RecipeDefinition {
@@ -313,6 +316,11 @@ const TICK_INTERVAL_MS = 30_000;
 const CORRECTION_COOLDOWN_MS = 60_000;
 /** Window after an own dispatch during which order events are considered ours. */
 const OWN_ORDER_GRACE_MS = 5_000;
+/** An older core gives stop() no reason, so the previous instance may cut the
+ *  pump on a restart; its OFF report lands in the next instance's first
+ *  seconds. Until it has sent an order, a divergence this early is a startup
+ *  one (corrected), not a person (stood down on). */
+const STARTUP_SETTLE_MS = 60_000;
 
 /** How long an order the device never acknowledged still authorises a
  *  corrective one. It MUST outlast `RECONCILE_INTERVAL_MS`: a device that
@@ -760,6 +768,8 @@ export function createRecipe(): RecipeDefinition {
       let guardTimer: ReturnType<typeof setInterval> | null = null;
       let accountTimer: ReturnType<typeof setInterval> | null = null;
       let lastOwnDispatch = 0;
+      const startedAt = Date.now();
+      let prevInstanceCut = false;
       /** Spec 166 — one error line per instance, not one per tick. */
       let reportNeedFailureLogged = false;
       let lastCorrection = 0;
@@ -1350,10 +1360,18 @@ export function createRecipe(): RecipeDefinition {
       function reconcile(
         reason: string,
         corrective: boolean,
-        startup = false,
+        startupPass = false,
       ): void {
         const now = new Date();
         const actual = readPumpState();
+        // Only an OFF: a previous instance's cut. A pump switched ON early is
+        // somebody's, and is never argued with.
+        const startup =
+          startupPass ||
+          (prevInstanceCut &&
+            actual === "OFF" &&
+            lastSent === null &&
+            Date.now() - startedAt < STARTUP_SETTLE_MS);
         if (actual !== null && actual === lastSent) lastSentLanded = true;
         if (ctx.state.get("override") === true) {
           // #28 — dérogations are routine now, so the labels must not freeze on
@@ -1874,6 +1892,11 @@ export function createRecipe(): RecipeDefinition {
 
       // ── Initialize ──
 
+      // An older core's stop() leaves "idle" and cuts the pump, so its OFF may
+      // still be on its way; the new restart/shutdown path leaves "running".
+      // Read before the reset below.
+      prevInstanceCut =
+        ctx.state.get("status") !== "running" && readPumpState() === "ON";
       ctx.state.set("status", "idle");
       ctx.state.set("currentSlot", null);
       for (const w of windows) {
@@ -1994,7 +2017,7 @@ export function createRecipe(): RecipeDefinition {
       );
 
       return {
-        stop(): void {
+        stop(reason?: StopReason): void {
           stopped = true;
           for (const t of startTimers.values()) clearTimeout(t);
           for (const t of endTimers.values()) clearTimeout(t);
@@ -2016,6 +2039,17 @@ export function createRecipe(): RecipeDefinition {
           }
           heaterGranted = false;
 
+          // "restart": the same instance starts again at once and adopts the
+          // running pump. "shutdown": the engine is going down and resumes at
+          // the next boot, whose start-up reconcile corrects the pump. Neither
+          // is a dérogation, so nothing is sent (an OFF here is read by the
+          // next instance as somebody cutting the pump, and the day is lost).
+          // shortcut: if the engine never returns the pump stays on; spec 082's
+          // OFF is about a recipe that is gone, which "shutdown" is not.
+          if (reason === "restart" || reason === "shutdown") {
+            ctx.log("Recette arrêtée (la pompe n'est pas touchée)");
+            return;
+          }
           const wasRunning = ctx.state.get("status") === "running";
           const heaterWasHot =
             hasHeater &&
