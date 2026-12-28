@@ -57,7 +57,8 @@ energy first:
    06:00 boundary so the target is always met.
 
 The pump stops the moment the daily target is reached. Every decision is logged
-with the rule that fired, for audit.
+with the rule that fired, for audit. Log messages are in English; the status line
+on the recipe row is not affected.
 
 Without an arbiter, tariff, or sunlight helper the corresponding rungs are
 skipped and the recipe still runs on schedule/target — nothing throws.
