@@ -836,7 +836,7 @@ export function createRecipe(): RecipeDefinition {
           await sendOrder(value);
         } catch (err: unknown) {
           const msg = err instanceof Error ? err.message : String(err);
-          ctx.log(`Erreur ordre ${value} pompe ${pumpName()}: ${msg}`, "error");
+          ctx.log(`Order ${value} failed on pump ${pumpName()}: ${msg}`, "error");
         }
       }
 
@@ -907,7 +907,7 @@ export function createRecipe(): RecipeDefinition {
         } catch (err: unknown) {
           const msg = err instanceof Error ? err.message : String(err);
           ctx.log(
-            `Erreur consigne ${value}°C PAC ${heaterName()}: ${msg}`,
+            `Setpoint ${value}°C failed on heat pump ${heaterName()}: ${msg}`,
             "error",
           );
         }
@@ -1008,14 +1008,14 @@ export function createRecipe(): RecipeDefinition {
                 onGranted: () => {
                   heaterGranted = true;
                   ctx.log(
-                    `Surplus accordé pour le chauffage PAC ${heaterName()}${progress()}`,
+                    `Surplus granted for heat pump ${heaterName()}${progress()}`,
                   );
                   scheduleTick();
                 },
                 onRevoked: (why: string) => {
                   heaterGranted = false;
                   ctx.log(
-                    `Surplus chauffage retiré par l'arbitre (${why})${progress()}`,
+                    `Heating surplus revoked by the arbiter (${why})${progress()}`,
                   );
                   scheduleTick();
                 },
@@ -1024,11 +1024,11 @@ export function createRecipe(): RecipeDefinition {
               lastHeaterDeniedAt = Date.now();
               if (!heaterDeniedLogged) {
                 heaterDeniedLogged = true;
-                const why = heaterClaim.deniedReason ?? "inconnu";
+                const why = heaterClaim.deniedReason ?? "unknown";
                 ctx.log(
                   why === "not-profiled"
-                    ? `Chauffage refusé par l'arbitre : la PAC ${heaterName()} n'a pas de profil énergie. Renseignez son profil (classe confort, puissance nominale, minOnS/minOffS) dans Équipements.`
-                    : `Chauffage refusé par l'arbitre (${why})`,
+                    ? `Heating denied by the arbiter: heat pump ${heaterName()} has no energy profile. Fill in its profile (comfort class, rated power, minOnS/minOffS) in Equipments.`
+                    : `Heating denied by the arbiter (${why})`,
                   "warn",
                 );
               }
@@ -1073,8 +1073,8 @@ export function createRecipe(): RecipeDefinition {
         if (lastCommandedSetpoint !== desired) {
           ctx.log(
             engaged
-              ? `Chauffage PAC ${heaterName()} → consigne ${desired}°C via surplus (${reason})${progress()}`
-              : `Chauffage PAC ${heaterName()} → consigne de repos ${desired}°C (${reason})${progress()}`,
+              ? `Heat pump ${heaterName()} → setpoint ${desired}°C via surplus (${reason})${progress()}`
+              : `Heat pump ${heaterName()} → idle setpoint ${desired}°C (${reason})${progress()}`,
           );
           void dispatchHeaterSetpoint(desired);
           return;
@@ -1091,7 +1091,7 @@ export function createRecipe(): RecipeDefinition {
         ) {
           lastHeaterCorrection = Date.now();
           ctx.log(
-            `Réconciliation (${reason}) — consigne PAC ${heaterName()} ${actual}°C au lieu de ${desired}°C, ordre correctif`,
+            `Reconciliation (${reason}) — heat pump ${heaterName()} setpoint ${actual}°C instead of ${desired}°C, corrective order`,
             "warn",
           );
           void dispatchHeaterSetpoint(desired);
@@ -1239,21 +1239,28 @@ export function createRecipe(): RecipeDefinition {
 
       // Mirrors desiredState's branch order so the decision log names the rule
       // the ladder actually took.
-      function currentReason(now: Date): string {
+      // Two wordings (#32): `label` is shown on the recipe row (`summary`,
+      // `currentSlot`), `log` goes to the logs, which are in English.
+      function currentReason(now: Date): { label: string; log: string } {
         const w = activeWindow(now, windows);
-        if (w) return windowLabel(w);
+        if (w) return { label: windowLabel(w), log: windowLabel(w) };
         if (hasHeater && arbiterGranted && heaterGranted && heatingNeeded())
-          return "chauffage PAC (surplus)";
-        if (runOnSurplus && arbiterGranted) return "surplus";
-        if (inHcSlot(now)) return "heures creuses";
-        if (daytimeFloorDue(now)) return "journée";
-        return "rattrapage (échéance)";
+          return {
+            label: "chauffage PAC (surplus)",
+            log: "heat pump heating (surplus)",
+          };
+        if (runOnSurplus && arbiterGranted)
+          return { label: "surplus", log: "surplus" };
+        if (inHcSlot(now)) return { label: "heures creuses", log: "off-peak" };
+        if (daytimeFloorDue(now))
+          return { label: "journée", log: "daytime floor" };
+        return { label: "rattrapage (échéance)", log: "deadline catch-up" };
       }
       function syncStateLabels(now: Date, expected: "ON" | "OFF"): void {
         setIfChanged("status", expected === "ON" ? "running" : "idle");
         setIfChanged(
           "currentSlot",
-          expected === "ON" ? currentReason(now) : null,
+          expected === "ON" ? currentReason(now).label : null,
         );
       }
 
@@ -1263,7 +1270,7 @@ export function createRecipe(): RecipeDefinition {
         const run = num(ctx.state.get("runSecondsToday")) / 3600;
         const tgt = num(ctx.state.get("targetHours"));
         const day = num(ctx.state.get("daytimeSecondsToday")) / 3600;
-        return ` [${run.toFixed(1)}/${tgt.toFixed(1)} h, jour ${day.toFixed(1)}/${daytimeMinHours} h]`;
+        return ` [${run.toFixed(1)}/${tgt.toFixed(1)} h, daytime ${day.toFixed(1)}/${daytimeMinHours} h]`;
       }
       /** One-line decision log, so a later audit shows WHY the pump moved. */
       function logLine(
@@ -1272,13 +1279,13 @@ export function createRecipe(): RecipeDefinition {
         trigger: string,
       ): string {
         if (expected === "ON") {
-          return `Pompe ${pumpName()} → ON via ${currentReason(now)} (${trigger})${progress()}`;
+          return `Pump ${pumpName()} → ON via ${currentReason(now).log} (${trigger})${progress()}`;
         }
         const why =
           hasTarget && !belowTarget()
-            ? "cible atteinte"
-            : "aucune heure favorable";
-        return `Pompe ${pumpName()} → OFF, ${why} (${trigger})${progress()}`;
+            ? "target reached"
+            : "no favourable hour";
+        return `Pump ${pumpName()} → OFF, ${why} (${trigger})${progress()}`;
       }
 
       /** Publish the filtration-target figures for the instance UI. */
@@ -1319,7 +1326,7 @@ export function createRecipe(): RecipeDefinition {
         } else if (desiredState(now) === "ON") {
           setIfChanged(
             "summary",
-            `Filtration ${prog} · ${currentReason(now)}${heat}`,
+            `Filtration ${prog} · ${currentReason(now).label}${heat}`,
           );
         } else if (targetH > 0 && runH >= targetH) {
           setIfChanged(
@@ -1419,12 +1426,12 @@ export function createRecipe(): RecipeDefinition {
               // The pump never moved at all: an order it has ignored for longer
               // than the window. Nobody touched anything — do not blame one.
               standDown(
-                `Pompe ${pumpName()} toujours ${actual} : l'ordre ${expected} n'a jamais été appliqué. Dérogation : la recette n'insiste plus${progress()}`,
+                `Pump ${pumpName()} still ${actual}: the ${expected} order was never applied. Override: the recipe stops insisting${progress()}`,
               );
               return;
             }
             standDown(
-              `Pompe ${pumpName()} passée à ${actual} sans ordre de la recette. Dérogation : la recette n'intervient plus${progress()}`,
+              `Pump ${pumpName()} went ${actual} without an order from the recipe. Override: the recipe stands down${progress()}`,
             );
             return;
           }
@@ -1433,7 +1440,7 @@ export function createRecipe(): RecipeDefinition {
           // ever.
           if (correctionAttempts >= MAX_CORRECTION_ATTEMPTS) {
             standDown(
-              `Pompe ${pumpName()} toujours ${actual} après ${MAX_CORRECTION_ATTEMPTS} ordres correctifs. Dérogation : la recette n'insiste plus${progress()}`,
+              `Pump ${pumpName()} still ${actual} after ${MAX_CORRECTION_ATTEMPTS} corrective orders. Override: the recipe stops insisting${progress()}`,
             );
             return;
           }
@@ -1441,7 +1448,7 @@ export function createRecipe(): RecipeDefinition {
           lastCorrection = Date.now();
           correctionAttempts += 1;
           ctx.log(
-            `Réconciliation (${reason}) — pompe ${pumpName()} ${actual} au lieu de ${expected}, ordre correctif${progress()}`,
+            `Reconciliation (${reason}) — pump ${pumpName()} ${actual} instead of ${expected}, corrective order${progress()}`,
             "warn",
           );
         } else {
@@ -1469,7 +1476,7 @@ export function createRecipe(): RecipeDefinition {
         ctx.state.set("targetHours", target);
         ctx.state.set("waterTempUsed", Math.round(seed * 10) / 10);
         ctx.log(
-          `Cible de filtration du jour : ${target} h (eau ${Math.round(seed * 10) / 10} °C, ${known ? "moyenne de la veille" : "estimation initiale"})`,
+          `Filtration target for the day: ${target} h (water ${Math.round(seed * 10) / 10} °C, ${known ? "yesterday's average" : "initial estimate"})`,
         );
       }
 
@@ -1488,7 +1495,7 @@ export function createRecipe(): RecipeDefinition {
           if (ctx.state.get("override") === true) {
             ctx.state.set("override", false);
             ctx.log(
-              `Dérogation levée : nouveau jour de filtration sur ${pumpName()}`,
+              `Override lifted: new filtration day on ${pumpName()}`,
             );
           }
           // A manual setpoint change stands until the filtration-day rollover.
@@ -1673,12 +1680,12 @@ export function createRecipe(): RecipeDefinition {
                 note: "pool filtration on surplus",
                 onGranted: () => {
                   arbiterGranted = true;
-                  ctx.log(`Surplus solaire accordé par l'arbitre${progress()}`);
+                  ctx.log(`Solar surplus granted by the arbiter${progress()}`);
                   scheduleTick();
                 },
                 onRevoked: (why: string) => {
                   arbiterGranted = false;
-                  ctx.log(`Surplus retiré par l'arbitre (${why})${progress()}`);
+                  ctx.log(`Surplus revoked by the arbiter (${why})${progress()}`);
                   // #564 — the PAC cannot circulate its own water: losing the
                   // pump means losing the heater too. scheduleTick's
                   // manageHeaterClaim drops the heater claim (arbiterGranted is
@@ -1686,7 +1693,7 @@ export function createRecipe(): RecipeDefinition {
                   // parks the setpoint at idle.
                   if (hasHeater && heaterGranted) {
                     ctx.log(
-                      `Chauffage PAC ${heaterName()} coupé : la pompe a perdu le surplus, la PAC ne peut pas tourner sans circulation${progress()}`,
+                      `Heat pump ${heaterName()} heating stopped: the pump lost the surplus, and the heat pump cannot run without water flow${progress()}`,
                     );
                   }
                   scheduleTick();
@@ -1702,12 +1709,12 @@ export function createRecipe(): RecipeDefinition {
               lastPumpDeniedAt = Date.now();
               if (!pumpDeniedLogged) {
                 pumpDeniedLogged = true;
-                const why = claim.deniedReason ?? "inconnu";
+                const why = claim.deniedReason ?? "unknown";
                 const every = Math.round(DENIED_RETRY_MS / 60_000);
                 ctx.log(
                   why === "override-active"
-                    ? `Surplus refusé par l'arbitre pour ${pumpName()} : un ordre manuel l'a suspendue (2 h par défaut) — nouvelle demande toutes les ${every} min`
-                    : `Surplus refusé par l'arbitre pour ${pumpName()} (${why}) — nouvelle demande toutes les ${every} min`,
+                    ? `Surplus denied by the arbiter for ${pumpName()}: a manual order suspended it (2 h by default) — asking again every ${every} min`
+                    : `Surplus denied by the arbiter for ${pumpName()} (${why}) — asking again every ${every} min`,
                   "warn",
                 );
               }
@@ -1802,9 +1809,9 @@ export function createRecipe(): RecipeDefinition {
             ctx.state.set("override", false);
             lastAutoDesired = "ON"; // already agreed: not a transition to log
             ctx.log(
-              `Dérogation levée : ${pumpName()} tourne à nouveau${progress()}`,
+              `Override lifted: ${pumpName()} is running again${progress()}`,
             );
-            reconcile("reprise", false);
+            reconcile("resume", false);
           }
           if (hasTarget) {
             const expected = desiredState(now);
@@ -1836,7 +1843,7 @@ export function createRecipe(): RecipeDefinition {
             setIfChanged("override", false); // dérogation lifts at the slot edge
             rolloverIfNeeded(new Date());
             manageClaim();
-            fireEdge(`début créneau ${windowLabel(w)}`).catch((err) =>
+            fireEdge(`window start ${windowLabel(w)}`).catch((err) =>
               ctx.logger.error({ err, slot: w.start }, "Start fire failed"),
             );
           } catch (err) {
@@ -1858,7 +1865,7 @@ export function createRecipe(): RecipeDefinition {
           try {
             setIfChanged("override", false);
             manageClaim();
-            fireEdge(`fin créneau ${windowLabel(w)}`).catch((err) =>
+            fireEdge(`window end ${windowLabel(w)}`).catch((err) =>
               ctx.logger.error({ err, slot: w.end }, "End fire failed"),
             );
           } catch (err) {
@@ -1914,10 +1921,10 @@ export function createRecipe(): RecipeDefinition {
           const ev = event as { equipmentId?: string; alias?: string };
           if (ev.equipmentId !== pumpId || ev.alias !== "state") return;
           try {
-            reconcile("état pompe", true);
+            reconcile("pump state", true);
             // Heater engagement is gated on the OBSERVED pump state: a pump
             // start/stop report is exactly when the setpoint may need to move.
-            reconcileHeater("état pompe");
+            reconcileHeater("pump state");
             // Spec 166 — and it is exactly when `heaterEngaged()` flips, so the
             // declaration is refreshed here too. Without it the arbiter shows
             // the PAC "granted, consuming nothing" for up to a full 30 s tick
@@ -1946,7 +1953,7 @@ export function createRecipe(): RecipeDefinition {
             if (ctx.state.get("heaterOverride") !== true) {
               ctx.state.set("heaterOverride", true);
               ctx.log(
-                `Consigne modifiée manuellement sur ${heaterName()}. Dérogation chauffage jusqu'au prochain jour de filtration.`,
+                `Setpoint changed manually on ${heaterName()}. Heating override until the next filtration day.`,
               );
             }
           }),
@@ -1966,8 +1973,8 @@ export function createRecipe(): RecipeDefinition {
           if (Date.now() - lastOwnDispatch < OWN_ORDER_GRACE_MS) return;
           standDown(
             hasTarget
-              ? `Ordre manuel détecté sur ${pumpName()}. Dérogation jusqu'à ce que la pompe tourne à nouveau ou jusqu'au prochain jour de filtration.`
-              : `Ordre manuel détecté sur ${pumpName()}. Dérogation jusqu'au prochain créneau.`,
+              ? `Manual order detected on ${pumpName()}. Override until the pump runs again or until the next filtration day.`
+              : `Manual order detected on ${pumpName()}. Override until the next window edge.`,
             "info",
           );
         }),
@@ -1989,13 +1996,13 @@ export function createRecipe(): RecipeDefinition {
       updateSummary(new Date());
       // Heater first: if the pump must be corrected to OFF right at startup,
       // the setpoint has to be parked at idle before that order goes out.
-      reconcileHeater("démarrage");
-      reconcile("démarrage", true, true);
+      reconcileHeater("startup");
+      reconcile("startup", true, true);
       lastAutoDesired = desiredState(new Date());
 
       guardTimer = setInterval(() => {
         try {
-          reconcile("garde périodique", true);
+          reconcile("periodic guard", true);
         } catch (err) {
           ctx.logger.error({ err }, "pool-pump: guard tick failed");
         }
@@ -2005,15 +2012,15 @@ export function createRecipe(): RecipeDefinition {
       const labels = windows.map(windowLabel).join(", ");
       ctx.log(
         hasTarget
-          ? `Recette démarrée (mode auto) — pompe ${pumpName()} : cible eau/${refTemp}°C→${maxHours}h, plancher ${minHours}h, plancher jour ${daytimeMinHours}h` +
+          ? `Recipe started (auto mode) — pump ${pumpName()}: target water/${refTemp}°C→${maxHours}h, floor ${minHours}h, daytime floor ${daytimeMinHours}h` +
               (runOnSurplus ? `, surplus` : "") +
               (hasHeater
-                ? `, chauffage ${heaterName()} → ${heatingTargetTemp}°C sur surplus (repos ${heaterIdleSetpoint}°C)`
+                ? `, heating ${heaterName()} → ${heatingTargetTemp}°C on surplus (idle ${heaterIdleSetpoint}°C)`
                 : "") +
               (windows.length
-                ? `, ${windows.length} créneau(x) forcé(s) [${labels}]`
+                ? `, ${windows.length} forced window(s) [${labels}]`
                 : "")
-          : `Recette démarrée (planning) — pompe ${pumpName()}, ${windows.length} créneau(x) [${labels}]`,
+          : `Recipe started (schedule) — pump ${pumpName()}, ${windows.length} window(s) [${labels}]`,
       );
 
       return {
@@ -2047,7 +2054,7 @@ export function createRecipe(): RecipeDefinition {
           // shortcut: if the engine never returns the pump stays on; spec 082's
           // OFF is about a recipe that is gone, which "shutdown" is not.
           if (reason === "restart" || reason === "shutdown") {
-            ctx.log("Recette arrêtée (la pompe n'est pas touchée)");
+            ctx.log("Recipe stopped (the pump is left as it is)");
             return;
           }
           const wasRunning = ctx.state.get("status") === "running";
@@ -2072,17 +2079,17 @@ export function createRecipe(): RecipeDefinition {
             })().catch((err: unknown) => {
               const msg = err instanceof Error ? err.message : String(err);
               ctx.log(
-                `Erreur OFF (arrêt recette) ${pumpName()}: ${msg}`,
+                `OFF order failed (recipe stop) on ${pumpName()}: ${msg}`,
                 "error",
               );
             });
             ctx.log(
               wasRunning
-                ? `Recette arrêtée — pompe ${pumpName()} coupée (dérogation)`
-                : `Recette arrêtée — consigne PAC ${heaterName()} redescendue`,
+                ? `Recipe stopped — pump ${pumpName()} switched off (override)`
+                : `Recipe stopped — heat pump ${heaterName()} setpoint lowered to idle`,
             );
           } else {
-            ctx.log("Recette arrêtée");
+            ctx.log("Recipe stopped");
           }
         },
       };

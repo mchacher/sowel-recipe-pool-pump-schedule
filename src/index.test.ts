@@ -14,6 +14,18 @@ import {
 
 type OrderCall = { equipmentId: string; alias: string; value: unknown };
 
+// #32 — logs are in English. Every message any test makes the recipe log is
+// held to it, so a French one cannot come back through a new branch.
+const allLogLines: string[] = [];
+const FRENCH =
+  /[À-ÿ]|\b(pompe|recette|consigne|chauffage|surplus solaire|ordre|cible|jour|heures|arbitre|inconnu)\b/i;
+
+afterEach(() => {
+  const french = allLogLines.filter((l) => FRENCH.test(l));
+  allLogLines.length = 0;
+  expect(french).toEqual([]);
+});
+
 function buildCtx(
   opts: {
     pumpName?: string;
@@ -54,7 +66,7 @@ function buildCtx(
     equipmentManager: {
       getById: (id: string) => ({
         id,
-        name: opts.pumpName ?? "Pompe",
+        name: opts.pumpName ?? "Pool pump",
         type: "pool_pump",
       }),
       getDataBindingsWithValues: (id: string) =>
@@ -89,6 +101,7 @@ function buildCtx(
     },
     log: (msg: string) => {
       logLines.push(msg);
+      allLogLines.push(msg);
     },
     helpers: {
       parseDuration: () => 0,
@@ -534,7 +547,7 @@ describe("reconciliation", () => {
       alias: "state",
       value: "OFF",
     });
-    expect(logLines.some((l) => l.includes("Réconciliation (démarrage)"))).toBe(
+    expect(logLines.some((l) => l.includes("Reconciliation (startup)"))).toBe(
       true,
     );
     handle.stop();
@@ -571,7 +584,7 @@ describe("reconciliation", () => {
     await vi.advanceTimersByTimeAsync(5 * 60_000);
     expect(orderCalls.length).toBe(0);
     expect(state.get("override")).toBe(true);
-    expect(logLines.some((l) => l.includes("sans ordre de la recette"))).toBe(
+    expect(logLines.some((l) => l.includes("without an order from the recipe"))).toBe(
       true,
     );
     handle.stop();
@@ -612,7 +625,7 @@ describe("reconciliation", () => {
         expect(orderCalls).toEqual([]);
         expect(state.get("override")).not.toBe(true);
         expect(state.get("status")).toBe("running");
-        expect(logLines.some((l) => l.includes("sans ordre"))).toBe(false);
+        expect(logLines.some((l) => l.includes("without an order"))).toBe(false);
         h2.stop();
       });
     }
@@ -721,7 +734,7 @@ describe("reconciliation", () => {
     emit("equipment.data.changed", { equipmentId: "P1", alias: "state" });
     expect(orderCalls.length).toBe(2); // budget spent: stands down
     expect(state.get("override")).toBe(true);
-    expect(logLines.some((l) => l.includes("n'insiste plus"))).toBe(true);
+    expect(logLines.some((l) => l.includes("stops insisting"))).toBe(true);
     handle.stop();
   });
 
@@ -738,7 +751,7 @@ describe("reconciliation", () => {
     });
     setPumpState("ON");
     expect(state.get("override")).toBe(true);
-    expect(logLines.some((l) => l.toLowerCase().includes("dérogation"))).toBe(
+    expect(logLines.some((l) => l.toLowerCase().includes("override"))).toBe(
       true,
     );
 
@@ -1354,7 +1367,7 @@ describe("smart filtration (v1.2.0, auto model)", () => {
       );
       arb.grant();
       await vi.advanceTimersByTimeAsync(1);
-      expect(logLines.some((l) => l.includes("Surplus solaire accordé"))).toBe(
+      expect(logLines.some((l) => l.includes("Solar surplus granted"))).toBe(
         true,
       );
       expect(
@@ -1368,7 +1381,7 @@ describe("smart filtration (v1.2.0, auto model)", () => {
     it("names the rule for an HC transition driven by the 30 s tick (audit)", async () => {
       // sunset 13:00 → 14:xx is not daytime, isolating the HC rule; start just before it.
       vi.setSystemTime(new Date("2026-08-06T14:30:00"));
-      const { ctx, logLines } = buildCtx({
+      const { ctx, logLines, state } = buildCtx({
         waterTemp: 20,
         sunlight: { sunrise: "07:00", sunset: "13:00", isDaylight: true },
         tariff: TARIFF,
@@ -1378,7 +1391,10 @@ describe("smart filtration (v1.2.0, auto model)", () => {
         ctx as never,
       );
       await vi.advanceTimersByTimeAsync(6 * 60_000); // cross into the 14:34 HC slot
-      expect(logLines.some((l) => l.includes("→ ON via heures creuses"))).toBe(
+      // #32 — only the logs are in English: the recipe row keeps its wording.
+      expect(state.get("currentSlot")).toBe("heures creuses");
+      expect(state.get("summary")).toMatch(/^Filtration .* h · heures creuses$/);
+      expect(logLines.some((l) => l.includes("→ ON via off-peak"))).toBe(
         true,
       );
       handle.stop();
@@ -2047,7 +2063,7 @@ describe("surplus heating (v1.5.0)", () => {
     await vi.advanceTimersByTimeAsync(120_000); // ticks inside the backoff window
     expect(arb.reqs.filter((r) => r.equipmentId === "HP1")).toHaveLength(1); // no journal spam
     await vi.advanceTimersByTimeAsync(16 * 60_000); // past the 15 min denied backoff
-    const warns = logLines.filter((l) => l.includes("profil énergie"));
+    const warns = logLines.filter((l) => l.includes("energy profile"));
     expect(warns).toHaveLength(1);
     expect(
       arb.reqs.filter((r) => r.equipmentId === "HP1").length,
@@ -2366,7 +2382,7 @@ describe("denied pump claim (#26)", () => {
     expect(arb.pump().length).toBe(1);
     expect(arb.pump()[0].status()).toBe("released"); // dropped, not held
     expect(
-      logLines.filter((l) => l.includes("Surplus refusé par l'arbitre")),
+      logLines.filter((l) => l.includes("Surplus denied by the arbiter")),
     ).toHaveLength(1);
 
     // Still suspended: the retry is sparse (15 min backoff), and the warn is
@@ -2376,7 +2392,7 @@ describe("denied pump claim (#26)", () => {
     expect(retriesWhileSuspended).toBeGreaterThanOrEqual(8); // 2 h / 15 min
     expect(retriesWhileSuspended).toBeLessThanOrEqual(9); // …+1 for the tick alignment
     expect(
-      logLines.filter((l) => l.includes("Surplus refusé par l'arbitre")),
+      logLines.filter((l) => l.includes("Surplus denied by the arbiter")),
     ).toHaveLength(1);
 
     // The suspension lapses: the next retry lands a live claim.
@@ -2448,7 +2464,7 @@ describe("uncommanded change: stand down (#28)", () => {
     emit("equipment.data.changed", { equipmentId: "P1", alias: "state" });
     await vi.advanceTimersByTimeAsync(100);
     expect(state.get("override")).toBe(true);
-    expect(logLines.some((l) => l.includes("sans ordre de la recette"))).toBe(
+    expect(logLines.some((l) => l.includes("without an order from the recipe"))).toBe(
       true,
     );
 
@@ -2479,7 +2495,7 @@ describe("uncommanded change: stand down (#28)", () => {
     await vi.advanceTimersByTimeAsync(31_000);
     expect(state.get("override")).toBe(false);
     expect(ons()).toBe(1);
-    expect(logLines.some((l) => l.includes("Dérogation levée"))).toBe(true);
+    expect(logLines.some((l) => l.includes("Override lifted"))).toBe(true);
     handle.stop();
   });
 
@@ -2643,7 +2659,7 @@ describe("uncommanded change: the guarantees (#28)", () => {
     await vi.advanceTimersByTimeAsync(90 * 60_000); // past 06:00
     expect(state.get("override")).toBe(false);
     expect(
-      logLines.some((l) => l.includes("nouveau jour de filtration")),
+      logLines.some((l) => l.includes("new filtration day")),
     ).toBe(true);
     handle.stop();
   });
@@ -2705,7 +2721,7 @@ describe("uncommanded change: the guarantees (#28)", () => {
     // The guard got its second nudge in, then gave up — on the right grounds.
     expect(orderCalls.length).toBe(2);
     expect(state.get("override")).toBe(true);
-    expect(logLines.some((l) => l.includes("n'insiste plus"))).toBe(true);
+    expect(logLines.some((l) => l.includes("stops insisting"))).toBe(true);
     handle.stop();
   });
 });
